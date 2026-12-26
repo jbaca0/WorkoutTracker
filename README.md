@@ -48,6 +48,7 @@ over wire contracts — so the same shapes appear on both sides of the network b
 | Document | Contents |
 | --- | --- |
 | [ARCHITECTURE.md](Docs/ARCHITECTURE.md) | System structure, project layout, data flow |
+| [DEPLOYMENT_ROADMAP.md](Docs/DEPLOYMENT_ROADMAP.md) | Azure setup today, the dev/production target, and remaining work |
 | [API_REFERENCE.md](Docs/API_REFERENCE.md) | Endpoints, request and response shapes |
 | [FRONTEND_REFERENCE.md](Docs/FRONTEND_REFERENCE.md) | Client components, services, hooks and patterns |
 | [FEEDBACK_PIPELINE.md](Docs/FEEDBACK_PIPELINE.md) | Design spec for in-app feedback and admin-driven issue triage |
