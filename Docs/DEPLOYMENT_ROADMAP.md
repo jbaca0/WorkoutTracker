@@ -11,12 +11,12 @@ same pattern can be reused in other projects.
 
 | Area | Status |
 | --- | --- |
-| Production API | Up. `/monitoring/status` returns 200 |
-| Dev environment | Does not exist yet |
-| Server pipeline | To be built as described below. It replaces the draft [Server PR 19](https://github.com/jbaca0/WorkoutTracker.Server/pull/19), whose approval step does not work on private repositories |
+| Dev API | Up. The existing `WorkoutTracker-Server` is now the dev environment |
+| Production environment | Does not exist yet |
+| Server pipeline | Live since [Server PR 20](https://github.com/jbaca0/WorkoutTracker.Server/pull/20). Merges deploy to dev. Promoting is built but cannot run until production exists |
 | Admin console | Up, but refreshing or opening any URL other than `/` returns 404 |
 | Mobile app | Installed over a cable from a Mac. EAS and Apple Developer accounts exist, but no cloud builds or TestFlight yet |
-| Database | SQLite file on the App Service disk, no backups |
+| Database | SQLite file on the App Service disk, no backups. It holds only temporary data |
 
 ## Architecture today
 
@@ -24,15 +24,15 @@ same pattern can be reused in other projects.
 flowchart LR
     Mobile["MobileApp<br/>iOS, React Native"] -->|JWT| API
     Admin["AdminClient<br/>Static Web App, Free"] -->|JWT, subject to CORS| API
-    subgraph RG["Resource group: WorkoutTracker-Dev (holds production)"]
+    subgraph RG["Dev resource group: WorkoutTracker-Dev"]
         Admin
         API["WorkoutTracker-Server<br/>App Service, Free F1"] --> DB[("SQLite file<br/>/home")]
     end
 ```
 
-- Every push to the Server's `master` deploys straight to production, with no tests and no approval.
-- The resource group is named `WorkoutTracker-Dev` but holds production. Azure cannot rename
-  resource groups.
+- Merging to the Server's `master` builds, tests and deploys to this server. Changes that only touch
+  Markdown files do not deploy.
+- There is no production yet. The mobile app and the admin console both use this server.
 - The Free F1 plan unloads the app when idle, so the first request takes about 15 seconds, and it
   has a daily CPU limit.
 - Database migrations run automatically each time the server starts.
@@ -55,6 +55,7 @@ The environments share nothing: each has its own API, database, admin console an
 
 | Decision | Why |
 | --- | --- |
+| The existing server becomes dev, and production is created new | It is already in a resource group named `WorkoutTracker-Dev`, and its data is temporary |
 | Two resource groups | Dev can be deleted and rebuilt without risk to production |
 | Two App Services, not deployment slots | Slots need a more expensive plan and do not suit an app whose database is a local file |
 | No `dev` branch | The build tested in dev should be the same one that reaches production |
@@ -73,11 +74,11 @@ flowchart LR
 | --- | --- | --- |
 | Build and test | Pull request into `master`, or push to `master` | The code compiles and every test passes |
 | Deploy to dev | Automatic after a push to `master`, never on a pull request | Build and test passed |
-| Promote to production | Run by hand from the Actions tab, giving the run to release | The run came from `master`, passed its tests and deployed to dev |
+| Promote to production | Run by hand from the Actions tab, giving the number of the run to release | The run came from `master`, passed its tests and deployed to dev |
 
 - Merging updates dev and stops there. Production changes only when you run the promote workflow.
 - Promoting deploys the build saved by the chosen run. Nothing is rebuilt.
-- To roll back, promote an older run while its build is still saved. This does not undo database
+- To roll back, promote an older run. Builds are saved for 30 days. This does not undo database
   migrations, so back up the production database before promoting a release that contains one.
 
 **Settings and secrets.** These are stored on the repository with a prefix for each environment:
@@ -94,8 +95,8 @@ flowchart LR
   protection is free and worth turning on.
 - Any workflow on `master` can use the production secrets. That is reasonable with one maintainer;
   revisit it before giving anyone else write access.
-- Private repositories on GitHub Free share 2,000 Actions minutes a month. Skip runs for docs-only
-  changes and keep saved builds for a short time.
+- Private repositories on GitHub Free share 2,000 Actions minutes a month. Merges that only touch
+  Markdown files are already skipped. Shorten how long builds are saved if storage runs low.
 
 ### How a mobile change reaches a phone
 
@@ -125,28 +126,30 @@ anyone else has an account.
 
 ### 1. Turn on the server pipeline
 
-- [ ] Fix the best-set bug from [Server issue 15](https://github.com/jbaca0/WorkoutTracker.Server/issues/15).
-      The issue is closed but the bug is still there, and its failing test blocks every deploy
-      through the new pipeline. Likely fix: let `GetBestSetByEpleyAsync` exclude the workout being
-      created, as `GetLatestExercisesForUserAsync` already does.
-- [ ] Replace the current deploy workflow with the two workflows described above: one that builds,
-      tests and deploys to dev, and one that promotes to production. Close Server PR 19 once they
-      are ready, and carry over the parts of its `DEPLOYMENT.md` that still apply.
-- [ ] Create the dev resource group, App Service plan and App Service.
-- [ ] Set the dev app's settings:
-  - `ASPNETCORE_ENVIRONMENT=Staging`
-  - `ConnectionStrings__DefaultConnection=Data Source=/home/WorkoutTracker.db;Foreign Keys=True`.
-    That path is otherwise set only for `Production`. Without it, the database would sit in the app
-    folder, where a deploy could affect it.
-  - its own `Jwt__Secret`, never production's
-  - its own `AdminSeed__Email` and `AdminSeed__Password`
-- [ ] Create an Azure identity that can deploy only to the dev app, with a federated credential for
-      `repo:jbaca0/WorkoutTracker.Server:ref:refs/heads/master`. Production's existing credential
-      already trusts that subject, so it should not need changing.
-- [ ] Add the `DEV_` and `PROD_` variables and secrets to the Server repo. GitHub does not show saved
-      secrets, so copy production's IDs from Azure.
-- [ ] Merge the new workflows and check dev.
-- [ ] Take a copy of the production database before the first promotion, then promote.
+Dev, done on 2026-12-27:
+
+- [x] Fix the best-set bug from [Server issue 15](https://github.com/jbaca0/WorkoutTracker.Server/issues/15),
+      whose failing test would have blocked every deploy.
+- [x] Replace the old deploy workflow with one that builds, tests and deploys to dev, and one that
+      promotes to production.
+- [x] Use the existing server and its Azure identity as dev, and add the `DEV_` variables and secrets.
+- [x] Merge and confirm the first deploy to dev.
+
+Production:
+
+- [ ] Create the production resource group, App Service plan and App Service. Free F1 is enough to
+      prove that promoting works.
+- [ ] Set the production app's settings: its own `Jwt__Secret`, never dev's, and its own
+      `AdminSeed__Email` and `AdminSeed__Password`. The database starts empty, so nobody can log in
+      without the admin account.
+- [ ] Create an Azure identity that can deploy only to the production app, with a federated
+      credential for `repo:jbaca0/WorkoutTracker.Server:ref:refs/heads/master`.
+- [ ] Add the `PROD_` variables and secrets to the Server repo.
+- [ ] Promote a run that reached dev, and check production.
+- [ ] Delete the three old `AZUREAPPSERVICE_` secrets from the Server repo. Nothing uses them now.
+
+The Server's [DEPLOYMENT.md](https://github.com/jbaca0/WorkoutTracker.Server/blob/master/DEPLOYMENT.md)
+lists every setting.
 
 ### 2. Split the admin console
 
@@ -155,9 +158,10 @@ anyone else has an account.
 - [ ] Fail the build when `VITE_SERVER_URL` is missing. Today it would silently call the wrong
       address.
 - [ ] Make the server's allowed CORS origins configurable. They are hardcoded in `Program.cs`, so a
-      dev admin console would be blocked. *On hold until you have settled the AdminClient setup.*
-- [ ] Create a dev Static Web App, and build each site with its own `VITE_SERVER_URL` from
-      `DEV_VITE_SERVER_URL` and `PROD_VITE_SERVER_URL` repository variables.
+      second admin console would be blocked. *On hold until you have settled the AdminClient setup.*
+- [ ] Keep the existing site as dev, create a production Static Web App, and build each site with its
+      own `VITE_SERVER_URL` from `DEV_VITE_SERVER_URL` and `PROD_VITE_SERVER_URL` repository
+      variables.
 
 ### 3. Install the mobile app without a cable
 
@@ -167,17 +171,16 @@ anyone else has an account.
       as `com.jacobbaca.workouttracker.dev`. Otherwise dev and production overwrite each other on
       the phone.
 - [ ] Add `eas.json` with a build profile for each environment.
-- [ ] Build with EAS and install through TestFlight.
+- [ ] Build with EAS and install through TestFlight. The production build needs the new production
+      server's address. The app's production settings currently point to dev.
 
 ### 4. Make it safe for friends
 
-- [ ] Take a fresh copy of the production database before any other change to it.
 - [ ] Move from SQLite to a hosted database. Azure SQL's free offer is the leading option. EF Core
-      migrations must be regenerated for the new provider, existing data copied across, and the
-      result tested against a real database, because the current tests use an in-memory one.
+      migrations must be regenerated for the new provider and tested against a real database, because
+      the current tests use an in-memory one. Copy across any production data worth keeping.
 - [ ] Set up automatic backups and test a restore.
-- [ ] Move production off the Free F1 plan into a new, correctly named resource group. The API's
-      address will change, so both clients need a rebuild.
+- [ ] Move production from the Free F1 plan to a paid one.
 - [ ] Decide how friends get accounts. Today only an admin can create one, and users cannot change
       or reset their own password.
 - [ ] Invite friends as TestFlight external testers.
