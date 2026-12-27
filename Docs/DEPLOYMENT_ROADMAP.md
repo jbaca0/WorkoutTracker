@@ -1,10 +1,11 @@
 # Deployment Architecture and Roadmap
 
 How WorkoutTracker is deployed today, the dev/production setup it is moving to, and the work left
-to get there. Status as of 2026-12-26.
+to get there. Status as of 2026-12-27.
 
 **Goal:** separate dev and production environments, installs without a cable, and an app that is
-safe to hand to friends.
+safe to hand to friends. The pipeline must also work on private repositories on GitHub Free, so the
+same pattern can be reused in other projects.
 
 ## Where things stand
 
@@ -12,9 +13,9 @@ safe to hand to friends.
 | --- | --- |
 | Production API | Up. `/monitoring/status` returns 200 |
 | Dev environment | Does not exist yet |
-| Server pipeline | Written, in draft: [Server PR 19](https://github.com/jbaca0/WorkoutTracker.Server/pull/19). Not mergeable until step 1 below is done |
+| Server pipeline | To be built as described below. It replaces the draft [Server PR 19](https://github.com/jbaca0/WorkoutTracker.Server/pull/19), whose approval step does not work on private repositories |
 | Admin console | Up, but refreshing or opening any URL other than `/` returns 404 |
-| Mobile app | Installed over a cable from a Mac. No cloud builds or TestFlight |
+| Mobile app | Installed over a cable from a Mac. EAS and Apple Developer accounts exist, but no cloud builds or TestFlight yet |
 | Database | SQLite file on the App Service disk, no backups |
 
 ## Architecture today
@@ -57,16 +58,55 @@ The environments share nothing: each has its own API, database, admin console an
 | Two resource groups | Dev can be deleted and rebuilt without risk to production |
 | Two App Services, not deployment slots | Slots need a more expensive plan and do not suit an app whose database is a local file |
 | No `dev` branch | The build tested in dev should be the same one that reaches production |
-| Approval happens in GitHub, not Azure | It ties each release to a commit and keeps a history |
+| Production is released by a manually run GitHub workflow | Starting it is the approval. It ties each release to a commit, keeps a history, and works on private repositories |
+| No GitHub environments | On private repositories, GitHub Free has no environments, and required reviewers are missing on Pro and Team too |
 
 ### How a server change reaches production
 
 ```mermaid
 flowchart LR
-    PR["Pull request<br/>build + test"] --> Merge["Merge to master"] --> Build["Build once<br/>+ test"] --> DevD["Deploy to dev<br/>automatic"] --> Gate{"You approve"} --> ProdD["Deploy the same<br/>build to production"]
+    PR["Pull request<br/>build + test"] --> Merge["Merge to master"] --> Build["Build once<br/>+ test"] --> DevD["Deploy to dev<br/>automatic"]
+    DevD -.-> Click{"You run<br/>Promote to production"} --> Check["Check the<br/>chosen run"] --> ProdD["Deploy the same<br/>build to production"]
 ```
 
-Merging updates dev. Production changes only when you approve the run in GitHub Actions.
+| Workflow | Trigger | Gate |
+| --- | --- | --- |
+| Build and test | Pull request into `master`, or push to `master` | The code compiles and every test passes |
+| Deploy to dev | Automatic after a push to `master`, never on a pull request | Build and test passed |
+| Promote to production | Run by hand from the Actions tab, giving the run to release | The run came from `master`, passed its tests and deployed to dev |
+
+- Merging updates dev and stops there. Production changes only when you run the promote workflow.
+- Promoting deploys the build saved by the chosen run. Nothing is rebuilt.
+- To roll back, promote an older run while its build is still saved. This does not undo database
+  migrations, so back up the production database before promoting a release that contains one.
+
+**Settings and secrets.** These are stored on the repository with a prefix for each environment:
+
+| Kind | Dev | Production |
+| --- | --- | --- |
+| Variables | `DEV_AZURE_WEBAPP_NAME`, `DEV_APP_URL` | `PROD_AZURE_WEBAPP_NAME`, `PROD_APP_URL` |
+| Secrets | `DEV_AZURE_CLIENT_ID`, `DEV_AZURE_TENANT_ID`, `DEV_AZURE_SUBSCRIPTION_ID` | `PROD_AZURE_CLIENT_ID`, `PROD_AZURE_TENANT_ID`, `PROD_AZURE_SUBSCRIPTION_ID` |
+
+**Accepted trade-offs**
+
+- On a private repository on GitHub Free, a pull request with failing tests can still be merged. The
+  tests run again after the merge, so it cannot be deployed. While this repository is public, branch
+  protection is free and worth turning on.
+- Any workflow on `master` can use the production secrets. That is reasonable with one maintainer;
+  revisit it before giving anyone else write access.
+- Private repositories on GitHub Free share 2,000 Actions minutes a month. Skip runs for docs-only
+  changes and keep saved builds for a short time.
+
+### How a mobile change reaches a phone
+
+GitHub Actions runs lint and the Jest tests on pull requests and pushes to `main`. EAS builds are
+started by hand or by a version tag, then submitted to TestFlight. None of this needs a public
+repository. The server address is baked into each build, so dev and production need separate builds.
+
+### Reusing the pipeline
+
+Get it working here first. Then move the shared steps into a reusable workflow, so each project needs
+only a short file with its app name and project path, plus its own secrets.
 
 ### How each app picks its environment
 
@@ -89,18 +129,24 @@ anyone else has an account.
       The issue is closed but the bug is still there, and its failing test blocks every deploy
       through the new pipeline. Likely fix: let `GetBestSetByEpleyAsync` exclude the workout being
       created, as `GetLatestExercisesForUserAsync` already does.
+- [ ] Replace the current deploy workflow with the two workflows described above: one that builds,
+      tests and deploys to dev, and one that promotes to production. Close Server PR 19 once they
+      are ready, and carry over the parts of its `DEPLOYMENT.md` that still apply.
 - [ ] Create the dev resource group, App Service plan and App Service.
-- [ ] Set the dev app's settings: its own `Jwt__Secret` (never production's), and
-      `ASPNETCORE_ENVIRONMENT=Staging`.
-- [ ] Create `dev` and `production` environments in the Server repo's GitHub settings, with the
-      variables and secrets listed in that PR's `DEPLOYMENT.md`.
-- [ ] On `production`, add yourself as required reviewer and allow deploys only from `master`.
-- [ ] Add Azure federated credentials for the new pipeline. The existing one trusts only
-      `ref:refs/heads/master`, but jobs that use a GitHub environment identify themselves by
-      environment name, so the Azure login fails without these subjects:
-  - `repo:jbaca0/WorkoutTracker.Server:environment:dev`
-  - `repo:jbaca0/WorkoutTracker.Server:environment:production`
-- [ ] Merge the pull request, check dev, then approve production.
+- [ ] Set the dev app's settings:
+  - `ASPNETCORE_ENVIRONMENT=Staging`
+  - `ConnectionStrings__DefaultConnection=Data Source=/home/WorkoutTracker.db;Foreign Keys=True`.
+    That path is otherwise set only for `Production`. Without it, the database would sit in the app
+    folder, where a deploy could affect it.
+  - its own `Jwt__Secret`, never production's
+  - its own `AdminSeed__Email` and `AdminSeed__Password`
+- [ ] Create an Azure identity that can deploy only to the dev app, with a federated credential for
+      `repo:jbaca0/WorkoutTracker.Server:ref:refs/heads/master`. Production's existing credential
+      already trusts that subject, so it should not need changing.
+- [ ] Add the `DEV_` and `PROD_` variables and secrets to the Server repo. GitHub does not show saved
+      secrets, so copy production's IDs from Azure.
+- [ ] Merge the new workflows and check dev.
+- [ ] Take a copy of the production database before the first promotion, then promote.
 
 ### 2. Split the admin console
 
@@ -110,11 +156,13 @@ anyone else has an account.
       address.
 - [ ] Make the server's allowed CORS origins configurable. They are hardcoded in `Program.cs`, so a
       dev admin console would be blocked. *On hold until you have settled the AdminClient setup.*
-- [ ] Create a dev Static Web App and set `VITE_SERVER_URL` per GitHub environment.
+- [ ] Create a dev Static Web App, and build each site with its own `VITE_SERVER_URL` from
+      `DEV_VITE_SERVER_URL` and `PROD_VITE_SERVER_URL` repository variables.
 
 ### 3. Install the mobile app without a cable
 
-- [ ] Join the Apple Developer Program ($99 per year). This is separate from Azure.
+- [x] Join the Apple Developer Program ($99 per year) and sign up for EAS.
+- [ ] Add a GitHub Actions workflow that runs lint and the Jest tests.
 - [ ] Replace `app.json` with `app.config.ts` so dev builds get their own name and bundle ID, such
       as `com.jacobbaca.workouttracker.dev`. Otherwise dev and production overwrite each other on
       the phone.
@@ -123,7 +171,7 @@ anyone else has an account.
 
 ### 4. Make it safe for friends
 
-- [ ] Take a copy of the production database now, before any other change to it.
+- [ ] Take a fresh copy of the production database before any other change to it.
 - [ ] Move from SQLite to a hosted database. Azure SQL's free offer is the leading option. EF Core
       migrations must be regenerated for the new provider, existing data copied across, and the
       result tested against a real database, because the current tests use an in-memory one.
