@@ -1,7 +1,7 @@
 # Deployment Architecture and Roadmap
 
 How WorkoutTracker is deployed today, the dev/production setup it is moving to, and the work left
-to get there. Status as of 2026-12-27.
+to get there. Status as of 2026-12-29.
 
 **Goal:** separate dev and production environments, installs without a cable, and an app that is
 safe to hand to friends. The pipeline must also work on private repositories on GitHub Free, so the
@@ -14,8 +14,8 @@ same pattern can be reused in other projects.
 | Dev API | Up. The existing `WorkoutTracker-Server` is now the dev environment |
 | Production environment | Does not exist yet |
 | Server pipeline | Live since [Server PR 20](https://github.com/jbaca0/WorkoutTracker.Server/pull/20). Merges deploy to dev. Promoting is built but cannot run until production exists |
-| Admin console | Up, but refreshing or opening any URL other than `/` returns 404 |
-| Mobile app | Installed over a cable from a Mac. EAS and Apple Developer accounts exist, but no cloud builds or TestFlight yet |
+| Admin console | Up, and is the dev console. Merges deploy to it since [AdminClient PR 12](https://github.com/jbaca0/WorkoutTracker.AdminClient/pull/12). No production site yet |
+| Mobile app | Merges build the dev app and send it to TestFlight since [MobileApp PR 15](https://github.com/jbaca0/WorkoutTracker.MobileApp/pull/15). The production app is on hold until a production server exists |
 | Database | SQLite file on the App Service disk, no backups. It holds only temporary data |
 
 ## Architecture today
@@ -98,11 +98,24 @@ flowchart LR
 - Private repositories on GitHub Free share 2,000 Actions minutes a month. Merges that only touch
   Markdown files are already skipped. Shorten how long builds are saved if storage runs low.
 
+### How an admin console change reaches dev
+
+Pull requests are linted and built, and nothing deploys. Merging to `main` lints, builds and deploys
+to the dev site, then checks that the site serves the new commit. There are no automated tests yet.
+
+Azure identifies the site by the filename of the workflow it generated, so that file must not be
+renamed. The server address is baked into each build, so production will need its own build of the
+same commit.
+
 ### How a mobile change reaches a phone
 
-GitHub Actions runs lint and the Jest tests on pull requests and pushes to `main`. EAS builds are
-started by hand or by a version tag, then submitted to TestFlight. None of this needs a public
-repository. The server address is baked into each build, so dev and production need separate builds.
+Pull requests are linted, type checked, tested and bundled. Merging to `main` has EAS build the dev
+app and send it to TestFlight. Once a dev build looks good on a phone, run **Promote to production**
+with its TestFlight build number, and EAS builds the production app from the same commit.
+
+The server address is baked into each build, so production is a new build rather than the same file.
+None of this needs a public repository. The Expo free plan allows 15 iOS builds a month, and each merge
+and each promotion uses one. Setup steps are in the MobileApp's `DEPLOYMENT.md`.
 
 ### Reusing the pipeline
 
@@ -153,26 +166,31 @@ lists every setting.
 
 ### 2. Split the admin console
 
-- [ ] Add `staticwebapp.config.json` with a `navigationFallback` to `/index.html`. This fixes the
-      404s and does not depend on anything else here.
-- [ ] Fail the build when `VITE_SERVER_URL` is missing. Today it would silently call the wrong
-      address.
+- [x] Add `staticwebapp.config.json` with a `navigationFallback` to `/index.html`, so refreshing a
+      page no longer returns 404.
+- [x] Fail the build when `VITE_SERVER_URL` is missing.
+- [x] Lint and build pull requests, and check the live site after each deploy to dev.
+- [x] Keep the existing site as dev, built with `DEV_VITE_SERVER_URL`.
+- [ ] Add a test runner and run the tests on pull requests
+      ([AdminClient issue 9](https://github.com/jbaca0/WorkoutTracker.AdminClient/issues/9)).
 - [ ] Make the server's allowed CORS origins configurable. They are hardcoded in `Program.cs`, so a
       second admin console would be blocked. *On hold until you have settled the AdminClient setup.*
-- [ ] Keep the existing site as dev, create a production Static Web App, and build each site with its
-      own `VITE_SERVER_URL` from `DEV_VITE_SERVER_URL` and `PROD_VITE_SERVER_URL` repository
-      variables.
+- [ ] Create a production Static Web App, and build it with a `PROD_VITE_SERVER_URL` repository
+      variable.
 
 ### 3. Install the mobile app without a cable
 
 - [x] Join the Apple Developer Program ($99 per year) and sign up for EAS.
-- [ ] Add a GitHub Actions workflow that runs lint and the Jest tests.
-- [ ] Replace `app.json` with `app.config.ts` so dev builds get their own name and bundle ID, such
+- [x] Add a GitHub Actions workflow that runs lint, type checks and the Jest tests.
+- [x] Replace `app.json` with `app.config.ts` so dev builds get their own name and bundle ID, such
       as `com.jacobbaca.workouttracker.dev`. Otherwise dev and production overwrite each other on
       the phone.
-- [ ] Add `eas.json` with a build profile for each environment.
-- [ ] Build with EAS and install through TestFlight. The production build needs the new production
-      server's address. The app's production settings currently point to dev.
+- [x] Add `eas.json` with a build profile for each environment.
+- [x] Create the EAS project, do the first dev build by hand, and add the `EXPO_TOKEN` secret.
+- [x] Merge, so that EAS builds the dev app and sends it to TestFlight.
+- [ ] Install the dev app on a phone through TestFlight.
+- [ ] Release the production app. *On hold until there is a production server.* Production builds fail
+      until `eas.json` has that server's address, and submitting needs a production `ascAppId`.
 
 ### 4. Make it safe for friends
 
