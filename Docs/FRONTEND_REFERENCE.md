@@ -658,3 +658,4 @@ When building out the AdminClient, follow these established patterns:
 - Exercise info management (add, edit, browse)
 - User management
 - System log viewing
+- Feedback review (`FeedbackPage`, built on `feature/feedback-admin`): list, dismiss and restore. Tests run with `npm test` (Vitest).

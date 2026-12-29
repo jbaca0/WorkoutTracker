@@ -3,7 +3,7 @@
 This document specifies the in-app feedback feature and the admin-driven triage pipeline that
 turns raw user feedback into GitHub issues.
 
-**Status (2026-12-28):** Phase 1 is built but not merged. Phases 2 to 4 are not started. See the
+**Status (2026-12-28):** Phases 1 and 2 are built but not merged. Phases 3 and 4 are not started. See the
 [Build Plan](#build-plan).
 
 ## Table of Contents
@@ -95,8 +95,8 @@ complexity than the minutes it saves.
 flowchart TD
     subgraph capture["Capture — MobileApp"]
         A[User hits a problem] --> B[Taps Send Feedback on Home]
-        B --> C[FeedbackModal: text + Type]
-        C --> D["Auto-attached context:<br/>Screen, AppVersion,<br/>Platform, OsVersion"]
+        B --> C[FeedbackModal: Type + app area + text]
+        C --> D["Auto-attached context:<br/>AppVersion, Platform,<br/>OsVersion"]
         D --> E["POST /feedback"]
     end
 
@@ -144,15 +144,15 @@ flowchart TD
 | `UserId` | `Guid` | Identity user who submitted |
 | `Body` | `string` | User text, required, max 2000 |
 | `Type` | `FeedbackType` | `Bug` \| `Idea` \| `Other` — user-selected |
-| `Screen` | `string?` | Route path, from `usePathname()`. Currently always Home; see [Notes](#notes) |
+| `Screen` | `string?` | App area the user picked, e.g. `workout`; see [Notes](#notes) |
 | `AppVersion` | `string?` | From `Constants.expoConfig.version` |
 | `Platform` | `string?` | `ios` \| `android` |
 | `OsVersion` | `string?` | |
 | `ContextJson` | `string?` | JSON blob: active workout id, recent actions. Accepted by the server, not yet sent by the app |
 | `CreatedAt` | `DateTime` | UTC |
 | `Status` | `FeedbackStatus` | `New` \| `Clustered` \| `Linked` \| `Dismissed` |
-| `ClusterId` | `Guid?` | FK to `FeedbackCluster`, null until grouped — **added in Phase 2** with the cluster table |
-| `DismissReason` | `string?` | |
+| `ClusterId` | `Guid?` | FK to `FeedbackCluster`, null until grouped — **added in Phase 4** with the cluster table |
+| `DismissReason` | `string?` | Optional, max 500. Cleared on restore |
 
 ### `FeedbackCluster`
 
@@ -180,9 +180,11 @@ flowchart TD
   database by hand.
 - `Screen` and `AppVersion` carry more dedup signal than the prose does. Capture them from day one
   even if `ContextJson` lands later.
-- **`Screen` does not carry that signal yet.** The form only opens from Home, so `usePathname()`
-  records Home on every report, wherever the problem happened. Fix this before Phase 4, which groups
-  and searches by `Screen`. The simplest fix is to let the user pick the area the feedback is about.
+- **`Screen` is chosen by the user, not detected.** The form only opens from Home, so the current
+  route would always be Home. The form instead requires one of: `workout`, `exercises`, `plans`,
+  `templates`, `history`, `home` or `general` ("General / not sure"). Nothing is preselected, since a
+  default would often be left wrong. The values live in MobileApp's `FeedbackArea` enum; the server
+  stores them as plain text and does not validate them.
 
 ---
 
@@ -254,12 +256,13 @@ src/Domain/
   Feedback.ts                           NEW   FromData / ToData
 src/Enums/
   FeedbackType.ts                       NEW
+  FeedbackArea.ts                       NEW   app areas, sent as Screen
 src/Services/
   FeedbackService.ts                    NEW   extends BaseService
 src/Components/
   FeedbackModal.tsx                     NEW   built on existing FullScreenModal.tsx
 src/Utils/
-  deviceContext.ts                      NEW   version, platform, OS, current route
+  deviceContext.ts                      NEW   version, platform, OS
 app/(tabs)/home.tsx                     EDIT  + Send Feedback entry near the Log Out button
 src/__tests__/
   FeedbackService.test.ts               NEW
@@ -268,11 +271,13 @@ src/__tests__/
 ```
 
 Context sources: `Constants.expoConfig?.version` (expo-constants 18.0.13, already a dependency),
-`Platform.OS` / `Platform.Version` from react-native, and `usePathname()` from expo-router for
-`Screen`.
+and `Platform.OS` / `Platform.Version` from react-native. `Screen` comes from the area picker.
 
 There is no Settings screen in MobileApp — the tab bar holds exercises, home, history, plans. The
-entry point goes on the Home screen beside Log Out rather than adding a fifth tab.
+entry point goes on the Home screen beside Log Out rather than adding a fifth tab. A button on every
+screen was considered and rejected: the screens share no header, and it would add clutter during
+workouts. If users forget to report problems mid-workout, add a link to the workout screen alone with
+the area prefilled.
 
 ### `WorkoutTracker.AdminClient`
 
@@ -343,7 +348,7 @@ rather than calling out the rate limit specifically.
 
 | Method | Route | Purpose |
 |--------|-------|---------|
-| `GET` | `/admin/feedback` | List feedback, filter by `status` |
+| `GET` | `/admin/feedback` | List feedback, newest first; `status`, `limit`, `offset` |
 | `POST` | `/admin/feedback/triage` | Run the triage pass, return worksheet |
 | `POST` | `/admin/feedback/clusters` | Create a cluster from feedback ids |
 | `PUT` | `/admin/feedback/clusters/{id}` | Edit title / summary / target repo |
@@ -351,7 +356,8 @@ rather than calling out the rate limit specifically.
 | `DELETE` | `/admin/feedback/clusters/{id}/members/{feedbackId}` | Remove from cluster (split) |
 | `POST` | `/admin/feedback/clusters/{id}/link` | Link cluster to an existing issue |
 | `POST` | `/admin/feedback/clusters/{id}/issue` | Create a GitHub issue from the cluster |
-| `POST` | `/admin/feedback/{id}/dismiss` | Dismiss with a reason |
+| `POST` | `/admin/feedback/{id}/dismiss` | Dismiss new feedback, with an optional reason |
+| `POST` | `/admin/feedback/{id}/restore` | Return dismissed feedback to new |
 | `GET` | `/admin/feedback/issues/search` | Proxy GitHub issue search (`q`, `repo`) |
 
 ### GitHub auth (`AdminOnly`)
@@ -444,7 +450,7 @@ double-submits for free in SQL.
 ### Step 2 — Keyword extraction
 
 Per candidate cluster, build a short query string: strip stopwords from the member bodies, take the
-highest-signal terms by frequency and length, and add the `Screen` name as a term.
+highest-signal terms by frequency and length, and add the `Screen` name as a term (except `general`).
 
 ### Step 3 — Issue candidates (Layer 2)
 
@@ -471,7 +477,7 @@ persisted as final; the admin's actions in Layer 3 do the writing.
   separate, explicit call per cluster.
 - **Cap creations per session** (suggested: 5). If grouping goes wrong, the failure mode without a
   cap is dozens of issues filed in one sitting, and cleaning that up by hand is miserable.
-- **Dismissals are reversible.** Keep `DismissReason` and allow un-dismissing.
+- **Dismissals are reversible.** Restoring returns feedback to `New` and clears `DismissReason`.
 
 ---
 
@@ -501,17 +507,20 @@ MobileApp sends a WT Dev build to TestFlight.
 
 **Done when:** a user can submit feedback from the app and the row lands with full context.
 
-Two notes from building it. The `Feedback` model ships without `ClusterId` — it arrives in Phase 2
-alongside `FeedbackCluster`, so the FK has a target. And `screenSmoke.test.tsx` needed
-`usePathname` added to its `expo-router` mock, since `FeedbackModal` calls it; `FeedbackModal`'s own
+Two notes from building it. The `Feedback` model ships without `ClusterId` — it arrives in Phase 4
+alongside `FeedbackCluster`, so the FK has a target. And `FeedbackModal`'s own
 test is the first to render a `FullScreenModal`, so it mocks `react-native-safe-area-context`
 locally (the provider renders nothing until it measures real insets, which never happens in a test).
 
 Phases 2 to 4 are tracked in [WorkoutTracker#3](https://github.com/jbaca0/WorkoutTracker/issues/3).
 
-### Phase 2 — Visibility
+### Phase 2 — Visibility — BUILT, NOT MERGED
 
-9. Server: `FeedbackCluster` model + migration, `GET /admin/feedback`.
+The code is on `feature/feedback-admin` in both Server (branched from `feature/feedback-capture`) and
+AdminClient. Merge the Server's Phase 1 branch first, then its Phase 2 branch, then AdminClient.
+`FeedbackCluster` moved to Phase 4, since nothing uses it until triage exists.
+
+9. Server: `GET /admin/feedback`, dismiss and restore, with tests. No migration needed.
 10. AdminClient: add Vitest.
 11. AdminClient: DTOs, domain models, `FeedbackService`, `FeedbackPage`, route, nav button.
 
@@ -527,10 +536,7 @@ Phases 2 to 4 are tracked in [WorkoutTracker#3](https://github.com/jbaca0/Workou
 
 ### Phase 4 — Triage
 
-**Before starting:** make `Screen` meaningful (see the data model [Notes](#notes)). Until then,
-Layer 1 effectively groups by `Type` and `AppVersion` only.
-
-15. Server: `FeedbackClusteringService` (Layer 1 + keywords) with tests.
+15. Server: `FeedbackCluster` model + migration, `FeedbackClusteringService` (Layer 1 + keywords) with tests.
 16. Server: issue search, `POST /admin/feedback/triage`, cluster CRUD, link, create.
 17. AdminClient: `ClusterCard`, `IssueCandidateList`, `CreateIssueDialog`, worksheet UI.
 
@@ -592,10 +598,8 @@ Rejected alternatives and why:
    policy. Deferred; `ContextJson` is the stopgap.
 2. **Does the user hear back?** Right now feedback is write-only from the user's side. Worth
    deciding whether a linked issue closing should notify the reporter.
-3. **How should `Screen` be captured?** An area picker in the form is the simplest option; opening
-   the form from other screens is the alternative. Needs deciding before Phase 4.
-4. **Cross-repo issues.** MobileApp#7 ("exercises lose their order") may well be a Server bug. The
+3. **Cross-repo issues.** MobileApp#7 ("exercises lose their order") may well be a Server bug. The
    model lets a cluster target any repo, but a single issue needing coordinated changes in two
    repos is out of scope.
-5. **Feedback volume is currently unknown** — the feature has not shipped yet. Revisit the Layer 1
+4. **Feedback volume is currently unknown** — the feature has not shipped yet. Revisit the Layer 1
    grouping keys and the Future section after a month of real data.
