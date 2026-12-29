@@ -3,6 +3,9 @@
 This document specifies the in-app feedback feature and the admin-driven triage pipeline that
 turns raw user feedback into GitHub issues.
 
+**Status (2026-12-28):** Phase 1 is built but not merged. Phases 2 to 4 are not started. See the
+[Build Plan](#build-plan).
+
 ## Table of Contents
 
 - [Overview](#overview)
@@ -141,11 +144,11 @@ flowchart TD
 | `UserId` | `Guid` | Identity user who submitted |
 | `Body` | `string` | User text, required, max 2000 |
 | `Type` | `FeedbackType` | `Bug` \| `Idea` \| `Other` — user-selected |
-| `Screen` | `string?` | Route path, from `usePathname()` |
+| `Screen` | `string?` | Route path, from `usePathname()`. Currently always Home; see [Notes](#notes) |
 | `AppVersion` | `string?` | From `Constants.expoConfig.version` |
 | `Platform` | `string?` | `ios` \| `android` |
 | `OsVersion` | `string?` | |
-| `ContextJson` | `string?` | JSON blob: active workout id, recent actions |
+| `ContextJson` | `string?` | JSON blob: active workout id, recent actions. Accepted by the server, not yet sent by the app |
 | `CreatedAt` | `DateTime` | UTC |
 | `Status` | `FeedbackStatus` | `New` \| `Clustered` \| `Linked` \| `Dismissed` |
 | `ClusterId` | `Guid?` | FK to `FeedbackCluster`, null until grouped — **added in Phase 2** with the cluster table |
@@ -177,6 +180,9 @@ flowchart TD
   database by hand.
 - `Screen` and `AppVersion` carry more dedup signal than the prose does. Capture them from day one
   even if `ContextJson` lands later.
+- **`Screen` does not carry that signal yet.** The form only opens from Home, so `usePathname()`
+  records Home on every report, wherever the problem happened. Fix this before Phase 4, which groups
+  and searches by `Screen`. The simplest fix is to let the user pick the area the feedback is about.
 
 ---
 
@@ -314,10 +320,8 @@ Docs/ARCHITECTURE.md                    EDIT  + pipeline section, drop Client
 Docs/FRONTEND_REFERENCE.md              EDIT  + FeedbackPage, FeedbackModal
 ```
 
-> **Note:** `Docs/` sits at `/Users/jacob/Projects/WorkoutTracker/Docs/`, above all four git
-> repositories, so **it is not version controlled by any of them**. That is the existing convention
-> for this folder, but it means this spec exists only on your machine. Worth deciding whether Docs/
-> should move into the Server repo or get a repo of its own.
+`Docs/` is version controlled in the hub repository, `jbaca0/WorkoutTracker`, separately from the
+code repositories. Doc changes for a phase therefore need their own commit there.
 
 ---
 
@@ -419,9 +423,10 @@ Two notes for anyone rotating `AdminSeed:Password`:
 - There is no password-reset or self-service registration endpoint, and `DELETE /admin/users/{id}`
   refuses to delete the caller's own account, so config is the only rotation path for the admin user.
 
-Historical note: `AdminSeed:Password` was previously the literal `admin`, committed to the repo, and
-`WorkoutTracker.db` was tracked until 2026-10-25. Both are still reachable in git history, so the
-history needs purging before this repository is made public.
+Historical note: a default `AdminSeed:Password` and `WorkoutTracker.db` were both once committed to
+the Server repo. Its history was rewritten on 2026-11-17 to remove the database, and neither is
+reachable from the branches on GitHub. The repo is now public, so never push a branch based on
+commits from before the rewrite.
 
 ---
 
@@ -480,7 +485,12 @@ Each phase ends somewhere usable, and nothing in a later phase forces a rewrite 
    Server#14 closed.
 2. Archive `jbaca0/WorkoutTracker.Client` on GitHub. **Still outstanding.**
 
-### Phase 1 — Capture — DONE
+### Phase 1 — Capture — BUILT, NOT MERGED
+
+Tracked in [Server#24](https://github.com/jbaca0/WorkoutTracker.Server/issues/24). The code is on
+Server `feature/feedback-capture` and MobileApp `claude/feedback-capture`. Merge the Server first:
+it adds the migration and the endpoint the app calls. Merging deploys the Server to dev, and merging
+MobileApp sends a WT Dev build to TestFlight.
 
 3. Server: enums, `Feedback` model, DbContext wiring, migration, `FeedbackRepository`.
 4. Server: `SubmitFeedbackRequest`, `FeedbackHandler.Submit`, `POST /feedback`.
@@ -496,6 +506,8 @@ alongside `FeedbackCluster`, so the FK has a target. And `screenSmoke.test.tsx` 
 `usePathname` added to its `expo-router` mock, since `FeedbackModal` calls it; `FeedbackModal`'s own
 test is the first to render a `FullScreenModal`, so it mocks `react-native-safe-area-context`
 locally (the provider renders nothing until it measures real insets, which never happens in a test).
+
+Phases 2 to 4 are tracked in [WorkoutTracker#3](https://github.com/jbaca0/WorkoutTracker/issues/3).
 
 ### Phase 2 — Visibility
 
@@ -515,19 +527,22 @@ locally (the provider renders nothing until it measures real insets, which never
 
 ### Phase 4 — Triage
 
+**Before starting:** make `Screen` meaningful (see the data model [Notes](#notes)). Until then,
+Layer 1 effectively groups by `Type` and `AppVersion` only.
+
 15. Server: `FeedbackClusteringService` (Layer 1 + keywords) with tests.
 16. Server: issue search, `POST /admin/feedback/triage`, cluster CRUD, link, create.
 17. AdminClient: `ClusterCard`, `IssueCandidateList`, `CreateIssueDialog`, worksheet UI.
 
 **Done when:** press **Run Triage**, review the worksheet, link or create issues.
 
-### Phase 5 — Quality gate
+### Phase 5 — Quality gate — PARTLY DONE
 
-18. PR workflows running `dotnet test` (Server) and `jest` (MobileApp) and `vitest` (AdminClient).
-
-Worth knowing: `master_workouttracker-server.yml` deploys to Azure on push to `master` and runs no
-tests, and the AdminClient workflow deploys on push to `main`. Merge already means deploy, with
-nothing verifying the tests pass. This phase can move earlier if that bothers you.
+18. ~~Server: `dotnet test` on PRs and before deploying.~~ Done in `deploy-dev.yml`.
+19. ~~MobileApp: `jest` on PRs and before deploying.~~ Done in `deploy-dev.yml`, with lint and type
+    checks.
+20. AdminClient: run `vitest` on PRs and before deploying. **Still outstanding**; needs Vitest from
+    Phase 2. Until then, its workflow deploys on push to `main` without running any tests.
 
 ---
 
@@ -535,7 +550,7 @@ nothing verifying the tests pass. This phase can move earlier if that bothers yo
 
 | Item | Why | Blocking |
 |------|-----|----------|
-| Server#14: untrack `WorkoutTracker.db` | Feedback text would be committed and deployed | Yes — before Phase 1 |
+| ~~Server#14: untrack `WorkoutTracker.db`~~ Done | Feedback text would be committed and deployed | Yes — before Phase 1 |
 | Register GitHub App, enable device flow | Device flow needs a Client ID | Before Phase 3 |
 | `GitHub__ClientId` in Azure App Service config | Runtime config | Before Phase 3 |
 | Archive `WorkoutTracker.Client` | Keeps triage scoped to live repos | No |
@@ -577,10 +592,10 @@ Rejected alternatives and why:
    policy. Deferred; `ContextJson` is the stopgap.
 2. **Does the user hear back?** Right now feedback is write-only from the user's side. Worth
    deciding whether a linked issue closing should notify the reporter.
-3. **`Docs/` version control.** This folder is outside all four repos (see
-   [Where Everything Lives](#where-everything-lives)).
+3. **How should `Screen` be captured?** An area picker in the form is the simplest option; opening
+   the form from other screens is the alternative. Needs deciding before Phase 4.
 4. **Cross-repo issues.** MobileApp#7 ("exercises lose their order") may well be a Server bug. The
    model lets a cluster target any repo, but a single issue needing coordinated changes in two
    repos is out of scope.
-5. **Feedback volume is currently unknown** — the feature does not exist yet. Revisit the Layer 1
+5. **Feedback volume is currently unknown** — the feature has not shipped yet. Revisit the Layer 1
    grouping keys and the Future section after a month of real data.
