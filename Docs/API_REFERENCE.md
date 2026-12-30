@@ -11,6 +11,7 @@ All endpoints (except authentication) require session cookie authentication.
 - [Authentication](#authentication)
 - [Workouts](#workouts)
 - [Exercise Info](#exercise-info)
+- [Feedback](#feedback)
 - [Data Types](#data-types)
 
 ---
@@ -420,6 +421,67 @@ Content-Type: application/json
 **Response:** `200 OK`
 
 **Source:** `WorkoutTracker.Server/Routes/ExerciseInfoRoutes.cs:11`
+
+---
+
+## Feedback
+
+See [FEEDBACK_PIPELINE.md](FEEDBACK_PIPELINE.md) for the whole feature.
+
+### Submit Feedback
+
+**POST** `/feedback` (any logged-in user)
+
+```json
+{
+  "body": "string, required, max 2000",
+  "type": 0,
+  "screen": "workout",
+  "appVersion": "1.0.0",
+  "platform": "ios",
+  "osVersion": "26.3"
+}
+```
+
+`type` is `0` Bug, `1` Idea or `2` Other. Returns `200` with the saved feedback, `400` for an empty or
+overlong body, or `429` after 10 submissions in an hour.
+
+### List Feedback
+
+**GET** `/admin/feedback?status=0&limit=50&offset=0` (Admin role)
+
+`status` is `0` New, `1` Clustered, `2` Linked or `3` Dismissed; leave it out for everything. `limit`
+is capped at 200. Results are newest first, and `totalCount` counts every match.
+
+```json
+{
+  "feedback": [
+    {
+      "id": "guid",
+      "body": "string",
+      "type": 0,
+      "screen": "workout",
+      "appVersion": "1.0.0",
+      "platform": "ios",
+      "osVersion": "26.3",
+      "createdAt": "2026-12-28T21:04:14Z",
+      "status": 0,
+      "userEmail": "string or null if the account was deleted",
+      "dismissReason": null
+    }
+  ],
+  "totalCount": 1
+}
+```
+
+### Dismiss and Restore Feedback
+
+**POST** `/admin/feedback/{id}/dismiss` (Admin role), with `{ "reason": "optional, max 500" }`
+
+**POST** `/admin/feedback/{id}/restore` (Admin role), no body
+
+Both return `204`, `404` for an unknown id, or `409` when the feedback isn't in the right status: only
+New can be dismissed, and only Dismissed can be restored. Restoring clears the reason.
 
 ---
 
